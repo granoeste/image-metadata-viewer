@@ -5,7 +5,8 @@ A Visual Studio Code extension that displays image metadata — Stable Diffusion
 ## Features
 
 - **Stable Diffusion metadata** display (A1111 format) from PNG files
-- **ComfyUI node graph** metadata display from PNG files
+- **ComfyUI node graph** metadata display from PNG images and MP4 videos
+- **JSON metadata** display for exported ComfyUI workflows / API prompts and SD export JSON (`{tool, positive, negative, parameter, raw}`)
 - **ComfyUI workflow export** — save the workflow (UI format) or API prompt as JSON, and inspect every node in the graph
 - **EXIF data** display with categorized view from JPEG files
 - **Thumbnail preview** in the metadata panel
@@ -46,7 +47,7 @@ There are three ways to view image metadata:
 - **Editor title button**: Open an image file and click the metadata button in the editor title bar.
 - **Auto-sync**: Once the metadata panel is open, it automatically updates when you switch between image files.
 
-To save a ComfyUI workflow as JSON, use the **Export** buttons in the metadata panel, or right-click a PNG in the Explorer and select **Export ComfyUI Workflow**. Both the UI-format workflow (`.workflow.json`) and the API-format prompt (`.api.json`) can be loaded into ComfyUI by drag & drop.
+To save a ComfyUI workflow as JSON, use the **Export** buttons in the metadata panel, or right-click a PNG or MP4 in the Explorer and select **Export ComfyUI Workflow**. Both the UI-format workflow (`.workflow.json`) and the API-format prompt (`.api.json`) can be loaded into ComfyUI by drag & drop.
 
 ## Supported Formats
 
@@ -74,6 +75,25 @@ Reads `prompt` and `workflow` keys from PNG tEXt chunks and extracts node graph 
 | Workflow Nodes | Every node in dependency order with parameters and input links |
 | Raw Prompt JSON | Collapsible JSON with copy button |
 | Raw Workflow JSON | Collapsible JSON with copy button |
+
+### MP4 — ComfyUI / Video
+
+Reads the MP4 `comment` tag (`moov/udta/meta/ilst/©cmt`), where ComfyUI video outputs (e.g. VideoHelperSuite's Video Combine via ffmpeg) store `{"prompt": ..., "workflow": ...}`. Only the `moov` atom is read, even when it sits at the end of the file after the media data.
+
+- With ComfyUI metadata: the same sections as PNG — ComfyUI, plus a **Video** table (resolution, duration, frame rate, frames, codec) and a video preview
+- Without ComfyUI metadata: the **Video** table and the file's metadata tags (encoder, etc.)
+- The video preview depends on the codecs VS Code can play; if playback fails, a note is shown instead
+
+### JSON — ComfyUI / SD export
+
+Right-click a `.json` file in the Explorer and select **Show Image Metadata**. While the panel is open, switching to a recognized JSON tab updates it; unrelated JSON files (e.g. `package.json`) leave the panel unchanged.
+
+| JSON | Display |
+|------|---------|
+| ComfyUI API prompt (`*.api.json`) | Same as PNG — ComfyUI |
+| ComfyUI UI workflow (`*.workflow.json`) | Converted to an API prompt for analysis (prompts, settings, nodes). Widget names come from `widgets_values_named`, dict-style `widgets_values`, widget inputs, or a built-in table for core nodes. The converted prompt is an estimate, so it is not shown or exported as an API prompt |
+| `{"prompt", "workflow"}` | Same as PNG — ComfyUI |
+| SD export (`{tool, positive, negative, parameter, raw}`) | Badge shows the `tool` (e.g. `A1111 webUI`, `ComfyUI`); Positive / Negative / Generation Settings (`parameter`, Python dict string or object) / Raw |
 
 ### JPEG — EXIF
 

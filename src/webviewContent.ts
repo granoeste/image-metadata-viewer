@@ -2,6 +2,7 @@ import * as vscode from "vscode";
 import { SDMetadata } from "./metadataParser";
 import { ComfyUIMetadata, ComfyUINodeInfo } from "./comfyuiParser";
 import { ExifData } from "./exifReader";
+import { Mp4Metadata, Mp4VideoInfo } from "./mp4Reader";
 
 function getNonce(): string {
   let text = "";
@@ -21,12 +22,30 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+/** プレビューの種類（JSON ファイルなどは none） */
+export type PreviewKind = "image" | "video" | "none";
+
+export interface SDViewOptions {
+  /** バッジに出す生成ツール名（JSON エクスポートの tool。省略時は "SD Metadata"） */
+  badge?: string;
+  preview?: PreviewKind;
+}
+
+export interface ComfyUIViewOptions {
+  /** MP4 の場合の映像情報（Video セクションを表示） */
+  video?: Mp4VideoInfo;
+  /** 表示上の注記（UI 形式 workflow から変換した場合など） */
+  note?: string;
+  preview?: PreviewKind;
+}
+
 export function getSDWebviewContent(
   webview: vscode.Webview,
   imageUri: vscode.Uri,
   metadata: SDMetadata,
+  options: SDViewOptions = {},
 ): string {
-  const imageWebviewUri = webview.asWebviewUri(imageUri);
+  const { badge = "SD Metadata", preview = "image" } = options;
   const nonce = getNonce();
 
   const settingsRows = Object.entries(metadata.settings)
@@ -46,8 +65,8 @@ export function getSDWebviewContent(
 ${commonStyles()}
 </head>
 <body>
-  <img class="thumbnail" src="${imageWebviewUri}" alt="Preview" />
-  <span class="badge sd">SD Metadata</span>
+  ${renderPreview(webview, imageUri, preview)}
+  <span class="badge ${/comfyui/i.test(badge) ? "comfyui" : "sd"}">${escapeHtml(badge)}</span>
 
   <div class="section-header">
     <h2>Positive Prompt</h2>
@@ -93,16 +112,12 @@ export function getComfyUIWebviewContent(
   webview: vscode.Webview,
   imageUri: vscode.Uri,
   metadata: ComfyUIMetadata,
+  options: ComfyUIViewOptions = {},
 ): string {
-  const imageWebviewUri = webview.asWebviewUri(imageUri);
+  const { video, note } = options;
+  const preview = options.preview ?? (video ? "video" : "image");
   const nonce = getNonce();
-
-  const settingsRows = Object.entries(metadata.settings)
-    .map(
-      ([key, value]) =>
-        `<tr><td class="key">${escapeHtml(key)}</td><td class="value">${escapeHtml(value)}</td><td class="copy-cell"><button class="copy-row-btn" data-copy="${escapeHtml(value)}" title="Copy ${escapeHtml(key)}">Copy</button></td></tr>`,
-    )
-    .join("\n");
+  const settingsRows = renderRows(Object.entries(metadata.settings));
 
   // Format raw JSON for display
   let formattedPrompt = metadata.rawPrompt;
@@ -114,13 +129,12 @@ export function getComfyUIWebviewContent(
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<meta http-equiv="Content-Security-Policy"
-  content="default-src 'none'; img-src ${webview.cspSource} data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
+${cspMeta(webview, nonce, preview === "video")}
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 ${commonStyles()}
 </head>
 <body>
-  <img class="thumbnail" src="${imageWebviewUri}" alt="Preview" />
+  ${renderPreview(webview, imageUri, preview)}
   <span class="badge comfyui">ComfyUI</span>
 
   <div class="export-bar">
@@ -138,8 +152,12 @@ ${commonStyles()}
   ${
     metadata.rawWorkflow
       ? ""
-      : `<div class="note">この画像には UI 形式の workflow が含まれていません。API 形式の prompt をエクスポートできます（ComfyUI にドラッグ＆ドロップで読み込み可能）。</div>`
+      : `<div class="note">このファイルには UI 形式の workflow が含まれていません。API 形式の prompt をエクスポートできます（ComfyUI にドラッグ＆ドロップで読み込み可能）。</div>`
   }
+
+  ${note ? `<div class="note">${escapeHtml(note)}</div>` : ""}
+
+  ${video ? renderVideoSection(video) : ""}
 
   <div class="section-header">
     <h2>Positive Prompt</h2>
@@ -172,11 +190,17 @@ ${commonStyles()}
 
   ${renderComfyUINodes(metadata.nodes)}
 
+  ${
+    metadata.rawPrompt
+      ? `
   <details>
     <summary>Raw Prompt (JSON)</summary>
     <button class="copy-btn" data-copy-id="raw-prompt" style="margin-top:4px">Copy</button>
     <div class="prompt-block raw-json" id="raw-prompt">${escapeHtml(formattedPrompt)}</div>
   </details>
+  `
+      : ""
+  }
 
   ${
     metadata.rawWorkflow
@@ -306,6 +330,35 @@ ${commonStyles()}
 </html>`;
 }
 
+/**
+ * ComfyUI メタデータを含まない MP4 の表示（映像情報 + タグ）。
+ */
+export function getVideoWebviewContent(
+  webview: vscode.Webview,
+  videoUri: vscode.Uri,
+  metadata: Mp4Metadata,
+): string {
+  const nonce = getNonce();
+  const tagRows = renderRows([...metadata.tags.entries()]);
+
+  return /* html */ `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+${cspMeta(webview, nonce, true)}
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+${commonStyles()}
+</head>
+<body>
+  ${renderPreview(webview, videoUri, "video")}
+  <span class="badge video">Video</span>
+  ${metadata.video ? renderVideoSection(metadata.video) : ""}
+  ${tagRows ? `<h2>Metadata Tags</h2><table>${tagRows}</table>` : `<div class="note">No metadata tags found</div>`}
+  ${copyScript(nonce)}
+</body>
+</html>`;
+}
+
 export function getNoMetadataHtml(): string {
   return `<!DOCTYPE html>
 <html lang="en">
@@ -329,6 +382,44 @@ export function getNoMetadataHtml(): string {
   <p>No metadata found</p>
 </body>
 </html>`;
+}
+
+function cspMeta(webview: vscode.Webview, nonce: string, allowMedia: boolean): string {
+  const mediaSrc = allowMedia ? ` media-src ${webview.cspSource};` : "";
+  return `<meta http-equiv="Content-Security-Policy"
+  content="default-src 'none'; img-src ${webview.cspSource} data:;${mediaSrc} style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">`;
+}
+
+/** 画像は <img>、動画は <video>（再生できないコーデックは copyScript 側で注記に差し替え）、JSON 等は無し */
+function renderPreview(webview: vscode.Webview, uri: vscode.Uri, kind: PreviewKind): string {
+  if (kind === "none") { return ""; }
+  const src = webview.asWebviewUri(uri);
+  return kind === "video"
+    ? `<video class="thumbnail" src="${src}" controls loop muted preload="metadata"></video>`
+    : `<img class="thumbnail" src="${src}" alt="Preview" />`;
+}
+
+function renderRows(entries: [string, string][]): string {
+  return entries
+    .map(
+      ([key, value]) =>
+        `<tr><td class="key">${escapeHtml(key)}</td><td class="value">${escapeHtml(value)}</td><td class="copy-cell"><button class="copy-row-btn" data-copy="${escapeHtml(value)}" title="Copy ${escapeHtml(key)}">Copy</button></td></tr>`,
+    )
+    .join("\n");
+}
+
+function renderVideoSection(video: Mp4VideoInfo): string {
+  const entries: [string, string | undefined][] = [
+    ["Resolution", video.width && video.height ? `${video.width} × ${video.height}` : undefined],
+    ["Duration", video.durationSec !== undefined ? `${video.durationSec} s` : undefined],
+    ["Frame Rate", video.fps !== undefined ? `${video.fps} fps` : undefined],
+    ["Frames", video.frameCount !== undefined ? String(video.frameCount) : undefined],
+    ["Codec", video.codec],
+  ];
+  const rows = renderRows(
+    entries.filter((e): e is [string, string] => e[1] !== undefined),
+  );
+  return rows ? `<h2>Video</h2><table>${rows}</table>` : "";
 }
 
 /**
@@ -427,6 +518,16 @@ function copyScript(nonce: string): string {
         vscode.postMessage({ type: 'copy', text: btn.dataset.copy });
       });
     });
+    // 再生できない動画（未対応コーデック等）は注記に差し替える
+    document.querySelectorAll('video.thumbnail').forEach(video => {
+      const fallback = () => {
+        const note = document.createElement('div');
+        note.className = 'note';
+        note.textContent = 'Preview not available (unsupported video codec)';
+        video.replaceWith(note);
+      };
+      if (video.error) { fallback(); } else { video.addEventListener('error', fallback); }
+    });
     // Export (ComfyUI workflow / API prompt)
     document.querySelectorAll('[data-export]').forEach(btn => {
       btn.addEventListener('click', () => {
@@ -468,6 +569,10 @@ function commonStyles(): string {
   }
   .badge.comfyui {
     background: var(--vscode-charts-orange, #ff9800);
+    color: #fff;
+  }
+  .badge.video {
+    background: var(--vscode-charts-purple, #9c27b0);
     color: #fff;
   }
   .badge.exif {

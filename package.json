@@ -1,8 +1,8 @@
 {
   "name": "image-metadata-viewer",
   "displayName": "Image Metadata Viewer",
-  "description": "View Stable Diffusion / ComfyUI metadata (PNG) and EXIF data (JPEG) for image files",
-  "version": "1.2.0",
+  "description": "View Stable Diffusion / ComfyUI metadata (PNG, MP4, exported JSON) and EXIF data (JPEG) for image and video files",
+  "version": "1.3.0",
   "publisher": "granoeste",
   "engines": {
     "vscode": "^1.85.0"
@@ -40,26 +40,26 @@
       "explorer/context": [
         {
           "command": "imageMetadata.show",
-          "when": "resourceExtname == .png || resourceExtname == .jpg || resourceExtname == .jpeg",
+          "when": "resourceExtname == .png || resourceExtname == .jpg || resourceExtname == .jpeg || resourceExtname == .mp4 || resourceExtname == .json",
           "group": "navigation"
         },
         {
           "command": "imageMetadata.exportComfyUIWorkflow",
-          "when": "resourceExtname == .png",
+          "when": "resourceExtname == .png || resourceExtname == .mp4",
           "group": "navigation"
         }
       ],
       "editor/title": [
         {
           "command": "imageMetadata.show",
-          "when": "resourceExtname == .png || resourceExtname == .jpg || resourceExtname == .jpeg",
+          "when": "resourceExtname == .png || resourceExtname == .jpg || resourceExtname == .jpeg || resourceExtname == .mp4",
           "group": "navigation"
         }
       ],
       "commandPalette": [
         {
           "command": "imageMetadata.exportComfyUIWorkflow",
-          "when": "resourceExtname == .png"
+          "when": "resourceExtname == .png || resourceExtname == .mp4"
         }
       ]
     }
@@ -67,7 +67,8 @@
   "scripts": {
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
-    "package": "npx @vscode/vsce package --no-dependencies"
+    "package": "npx @vscode/vsce package --no-dependencies",
+    "test": "npm run compile && node --test \"out/test/**/*.test.js\""
   },
   "devDependencies": {
     "@types/node": "^25.5.0",

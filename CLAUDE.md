@@ -3,18 +3,21 @@
 ## Overview
 
 VS Code拡張機能。画像ファイルのメタデータ（SD / ComfyUI / EXIF）をサイドパネルに表示する。
-旧名: `sd-metadata-viewer`。現在のバージョン: **1.2.0** / VS Code `^1.85.0` 必須。
+旧名: `sd-metadata-viewer`。現在のバージョン: **1.3.0** / VS Code `^1.85.0` 必須。
 
 ## Project Structure
 
 ```
 src/
 ├── extension.ts        # エントリポイント: コマンド登録, タブ変更リスナー, パネル管理
-├── webviewContent.ts   # Webview HTML 生成 (SD / ComfyUI / EXIF / No metadata)
+├── webviewContent.ts   # Webview HTML 生成 (SD / ComfyUI / EXIF / Video / No metadata)
 ├── metadataParser.ts   # SD メタデータ文字列パース (A1111 形式)
 ├── comfyuiParser.ts    # ComfyUI ノードグラフ JSON パース (プロンプト・設定抽出)
 ├── pngReader.ts        # PNG バイナリ解析 (tEXt チャンク読み取り, IHDR 画像サイズ)
-└── exifReader.ts       # JPEG EXIF バイナリ解析 (IFD0/ExifSubIFD/GPS タグ)
+├── exifReader.ts       # JPEG EXIF バイナリ解析 (IFD0/ExifSubIFD/GPS タグ)
+├── mp4Reader.ts        # MP4 アトム解析 (moov のみ読み込み: タグ / 映像トラック情報, ComfyUI comment 抽出)
+├── jsonMetadataReader.ts # JSON 判別 (ComfyUI API / UI workflow / {prompt,workflow} / SD エクスポート), UI→API 変換
+└── test/               # node:test によるユニットテスト (npm test)
 out/                    # コンパイル済みJS + sourcemap
 *.vsix                  # パッケージ済みリリース
 ```
@@ -25,6 +28,7 @@ out/                    # コンパイル済みJS + sourcemap
 npm run compile    # 単発ビルド
 npm run watch      # watchモード (開発時推奨)
 npm run package    # .vsix 生成 (npx @vscode/vsce package --no-dependencies)
+npm test           # compile + node:test (MP4_SAMPLE=<mp4>, JSON_SAMPLE_DIR=<0100.workflow.json / 0100.api.json のあるフォルダ> で実ファイルテストも実行)
 ```
 
 - **依存**: ランタイム依存なし。devDeps は `typescript`, `@types/vscode`, `@types/node` のみ
@@ -40,6 +44,8 @@ npm run package    # .vsix 生成 (npx @vscode/vsce package --no-dependencies)
 - **PNG → SD Metadata**: tEXt チャンクの `parameters` キーを A1111 形式でパース
 - **PNG → ComfyUI**: tEXt チャンクの `prompt` / `workflow` キーをノードグラフとしてパース
 - **JPEG → EXIF**: APP1 セグメントの TIFF/IFD 構造を解析
+- **MP4 → ComfyUI**: `comment` タグ (`©cmt`) の JSON `{prompt, workflow}` をパース。無ければ映像情報 + タグのみ表示
+- **JSON → ComfyUI / SD エクスポート**: `jsonMetadataReader.ts` で判別。UI 形式 workflow は API 形式に変換して解析（推定なので API Prompt としては表示・エクスポートしない）。エクスポート形式はバッジに `tool`。タブ追従は判別できた JSON のみ（`updatePanel(uri, fromTab)`）
 
 ### セキュリティ
 - CSP: `default-src 'none'` + nonce ベースの script allowlist
@@ -50,13 +56,15 @@ npm run package    # .vsix 生成 (npx @vscode/vsce package --no-dependencies)
 
 - **PNG**: SD Metadata (A1111), ComfyUI ノードグラフ
 - **JPG / JPEG**: EXIF データ
+- **MP4**: ComfyUI ノードグラフ（comment タグ）、映像情報
+- **JSON**: ComfyUI API / UI workflow、SD エクスポート形式（Explorer 右クリックのみ。エディタタイトルボタンは出さない）
 
 ## Commands
 
 | Command ID | Description | Trigger |
 |------------|-------------|---------|
 | `imageMetadata.show` | メタデータパネル表示 | Explorer右クリック / エディタタイトルボタン |
-| `imageMetadata.exportComfyUIWorkflow` | ComfyUI workflow / API prompt を JSON エクスポート | Explorer右クリック (PNG) / コマンドパレット / パネルのボタン |
+| `imageMetadata.exportComfyUIWorkflow` | ComfyUI workflow / API prompt を JSON エクスポート | Explorer右クリック (PNG / MP4) / コマンドパレット / パネルのボタン |
 
 ## 表示内容
 
@@ -102,4 +110,4 @@ npm run package    # .vsix 生成 (npx @vscode/vsce package --no-dependencies)
 
 - 新しいメタデータフォーマット対応: `extension.ts` の判定ロジック + `webviewContent.ts` に HTML 生成関数を追加
 - WebView の HTML 変更時は CSP ヘッダーとの整合性を確認すること
-- メタデータ関連コード（`pngReader.ts`, `metadataParser.ts`, `comfyuiParser.ts`, `exifReader.ts`）は `image-thumbnail-explorer` と共有。変更時は両プロジェクトを同期すること
+- メタデータ関連コード（`pngReader.ts`, `metadataParser.ts`, `comfyuiParser.ts`, `exifReader.ts`, `mp4Reader.ts`, `jsonMetadataReader.ts`）は `image-thumbnail-explorer` と共有。変更時は両プロジェクトを同期すること

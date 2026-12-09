@@ -7,7 +7,8 @@ English version: [README.md](README.md)
 ## 特徴
 
 - **Stable Diffusion メタデータ**表示（A1111 形式）— PNG ファイル対応
-- **ComfyUI ノードグラフ**メタデータ表示 — PNG ファイル対応
+- **ComfyUI ノードグラフ**メタデータ表示 — PNG 画像 / MP4 動画対応
+- **JSON メタデータ**表示 — エクスポートした ComfyUI workflow / API prompt、SD のエクスポート JSON（`{tool, positive, negative, parameter, raw}`）
 - **ComfyUI ワークフローのエクスポート** — workflow (UI 形式) / API prompt を JSON 保存、全ノードの解析表示
 - **EXIF データ**のカテゴリ別表示 — JPEG ファイル対応
 - **サムネイルプレビュー**をメタデータパネル内に表示
@@ -48,7 +49,7 @@ npm run package
 - **エディタタイトルボタン**: 画像ファイルを開き、エディタタイトルバーのメタデータボタンをクリックします。
 - **自動連動**: メタデータパネルが開いている状態でタブを切り替えると、自動的に表示内容が更新されます。
 
-ComfyUI のワークフローを JSON で保存するには、メタデータパネルの **Export** ボタンを使うか、エクスプローラーで PNG を右クリックして **Export ComfyUI Workflow** を選択します。UI 形式の workflow（`.workflow.json`）と API 形式の prompt（`.api.json`）は、どちらも ComfyUI にドラッグ＆ドロップで読み込めます。
+ComfyUI のワークフローを JSON で保存するには、メタデータパネルの **Export** ボタンを使うか、エクスプローラーで PNG / MP4 を右クリックして **Export ComfyUI Workflow** を選択します。UI 形式の workflow（`.workflow.json`）と API 形式の prompt（`.api.json`）は、どちらも ComfyUI にドラッグ＆ドロップで読み込めます。
 
 ## 対応フォーマット
 
@@ -76,6 +77,25 @@ PNG の tEXt チャンクから `prompt` / `workflow` キーを読み取り、�
 | Workflow Nodes | 全ノードを依存順に表示（パラメータ + 入力リンク） |
 | Raw Prompt JSON | 折りたたみ式 JSON（コピーボタン付き） |
 | Raw Workflow JSON | 折りたたみ式 JSON（コピーボタン付き） |
+
+### MP4 — ComfyUI / 動画
+
+ComfyUI の動画出力（VideoHelperSuite の Video Combine 等、ffmpeg 経由）が `{"prompt": ..., "workflow": ...}` を書き込む MP4 の `comment` タグ（`moov/udta/meta/ilst/©cmt`）を読み取ります。`moov` がファイル末尾（映像データの後ろ）にあっても、`moov` 部分だけを読み込みます。
+
+- ComfyUI メタデータあり: PNG — ComfyUI と同じセクション + **Video** テーブル（解像度・長さ・フレームレート・フレーム数・コーデック）+ 動画プレビュー
+- ComfyUI メタデータなし: **Video** テーブル + ファイルのメタデータタグ（encoder 等）
+- 動画プレビューは VS Code が再生できるコーデックに依存します。再生できない場合は注記を表示します
+
+### JSON — ComfyUI / SD エクスポート
+
+エクスプローラーで `.json` を右クリックして **Show Image Metadata** を選択します。パネル表示中は、判別できた JSON のタブに切り替えると表示が更新されます（`package.json` のような無関係な JSON では表示は変わりません）。
+
+| JSON | 表示 |
+|------|------|
+| ComfyUI API 形式（`*.api.json`） | PNG — ComfyUI と同じ |
+| ComfyUI UI 形式 workflow（`*.workflow.json`） | API 形式に変換して解析（プロンプト・設定・ノード）。widget 名は `widgets_values_named`、dict 形式の `widgets_values`、widget 入力、主要ノードの組み込み表から求めます。変換は推定のため API Prompt としては表示・エクスポートしません |
+| `{"prompt", "workflow"}` | PNG — ComfyUI と同じ |
+| SD エクスポート（`{tool, positive, negative, parameter, raw}`） | バッジに `tool`（`A1111 webUI`、`ComfyUI` 等）、Positive / Negative / Generation Settings（`parameter` は Python dict 文字列またはオブジェクト）/ Raw |
 
 ### JPEG — EXIF
 

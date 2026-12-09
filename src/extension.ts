@@ -4,10 +4,19 @@ import { readPngMetadata, readPngSize } from './pngReader';
 import { parseSDParameters } from './metadataParser';
 import { parseComfyUIPrompt } from './comfyuiParser';
 import { readExifData } from './exifReader';
-import { getSDWebviewContent, getComfyUIWebviewContent, getExifWebviewContent, getNoMetadataHtml } from './webviewContent';
+import { readMp4Metadata, extractComfyUIFromMp4Tags, ComfyUIRawData, Mp4Metadata } from './mp4Reader';
+import { readJsonMetadata, JsonMetadata } from './jsonMetadataReader';
+import {
+  getSDWebviewContent, getComfyUIWebviewContent, getExifWebviewContent, getVideoWebviewContent, getNoMetadataHtml,
+} from './webviewContent';
 
-const SUPPORTED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg']);
+const SUPPORTED_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.mp4', '.json']);
 const JPEG_EXTENSIONS = new Set(['.jpg', '.jpeg']);
+const VIDEO_EXTENSIONS = new Set(['.mp4']);
+/** ComfyUI の workflow / prompt を含みうる形式 */
+const COMFYUI_EXTENSIONS = new Set(['.png', '.mp4']);
+const WORKFLOW_CONVERTED_NOTE =
+  'UI 形式の workflow から解析しました（API 形式への変換は推定のため、API Prompt の表示・エクスポートはありません）。';
 
 let currentPanel: vscode.WebviewPanel | undefined;
 
@@ -40,8 +49,8 @@ async function exportComfyUIJson(
   if (!content) {
     vscode.window.showWarningMessage(
       kind === 'workflow'
-        ? 'This image does not contain a ComfyUI workflow.'
-        : 'This image does not contain a ComfyUI API prompt.',
+        ? 'This file does not contain a ComfyUI workflow.'
+        : 'This file does not contain a ComfyUI API prompt.',
     );
     return;
   }
@@ -72,6 +81,23 @@ async function exportComfyUIJson(
   }
 }
 
+/** パネルタイトル（長いファイル名は省略） */
+function panelTitle(prefix: string, fileName: string): string {
+  return `${prefix}: ${fileName.length > 40 ? fileName.substring(0, 37) + '...' : fileName}`;
+}
+
+/**
+ * PNG (tEXt) / MP4 (comment タグ) から ComfyUI の prompt / workflow を読む。
+ */
+async function readComfyUIRaw(uri: vscode.Uri): Promise<ComfyUIRawData> {
+  if (VIDEO_EXTENSIONS.has(path.extname(uri.fsPath).toLowerCase())) {
+    const { tags } = await readMp4Metadata(uri.fsPath);
+    return extractComfyUIFromMp4Tags(tags);
+  }
+  const chunks = await readPngMetadata(uri.fsPath);
+  return { rawPrompt: chunks.get('prompt') || '', rawWorkflow: chunks.get('workflow') || '' };
+}
+
 function getImageUriFromTab(tab: vscode.Tab | undefined): vscode.Uri | undefined {
   if (!tab?.input) { return undefined; }
   const uri: vscode.Uri | undefined = (tab.input as any).uri;
@@ -81,62 +107,147 @@ function getImageUriFromTab(tab: vscode.Tab | undefined): vscode.Uri | undefined
   return undefined;
 }
 
-async function updatePanel(uri: vscode.Uri): Promise<void> {
-  if (!currentPanel) { return; }
+/** パネルに反映する表示内容 */
+interface PanelView {
+  title: string;
+  html: string;
+  /** ComfyUI メタデータ（エクスポート用） */
+  comfyUI?: { rawPrompt: string; rawWorkflow: string };
+}
 
+/** updatePanel の呼び出し番号（古い読み込み結果で新しい表示を上書きしない） */
+let updateSeq = 0;
+
+/**
+ * JSON（ComfyUI API / UI 形式、画像から書き出したエクスポート形式）の表示内容。
+ * 判別できない JSON は undefined。
+ */
+function buildJsonView(webview: vscode.Webview, uri: vscode.Uri, fileName: string, json: JsonMetadata): PanelView | undefined {
+  if (json.kind === 'export') {
+    const { tool, positivePrompt, negativePrompt, settings, raw } = json;
+    const badge = tool || 'JSON';
+    return {
+      title: panelTitle(badge, fileName),
+      html: getSDWebviewContent(webview, uri, { positivePrompt, negativePrompt, settings, raw }, { badge, preview: 'none' }),
+    };
+  }
+  if (json.kind === 'comfyui') {
+    const parsed = parseComfyUIPrompt(json.rawPrompt, json.rawWorkflow);
+    // UI 形式から変換した prompt は推定なので、API Prompt としては表示・エクスポートしない
+    const isConverted = json.format === 'workflow';
+    const metadata = isConverted ? { ...parsed, rawPrompt: '' } : parsed;
+    return {
+      title: panelTitle('ComfyUI', fileName),
+      html: getComfyUIWebviewContent(webview, uri, metadata, {
+        preview: 'none',
+        note: isConverted ? WORKFLOW_CONVERTED_NOTE : undefined,
+      }),
+      comfyUI: { rawPrompt: metadata.rawPrompt, rawWorkflow: metadata.rawWorkflow },
+    };
+  }
+  return undefined;
+}
+
+/** ファイルを読んで表示内容を作る（PNG: SD / ComfyUI、JSON、MP4、JPEG: EXIF） */
+async function buildPanelView(
+  webview: vscode.Webview,
+  uri: vscode.Uri,
+  json: JsonMetadata | undefined,
+): Promise<PanelView> {
   const ext = path.extname(uri.fsPath).toLowerCase();
   const fileName = path.basename(uri.fsPath);
 
-  // Update localResourceRoots
-  currentPanel.webview.options = {
-    enableScripts: true,
-    localResourceRoots: [vscode.Uri.file(path.dirname(uri.fsPath))],
-  };
+  // PNG → SD metadata or ComfyUI metadata
+  if (ext === '.png') {
+    const chunks = await readPngMetadata(uri.fsPath);
 
-  currentComfyUI = undefined;
+    // A1111-style SD metadata
+    const raw = chunks.get('parameters');
+    if (raw) {
+      return { title: panelTitle('SD', fileName), html: getSDWebviewContent(webview, uri, parseSDParameters(raw)) };
+    }
+
+    // ComfyUI metadata
+    const rawPrompt = chunks.get('prompt') || '';
+    const rawWorkflow = chunks.get('workflow') || '';
+    if (rawPrompt || rawWorkflow) {
+      const imageSize = await readPngSize(uri.fsPath).catch(() => undefined);
+      const metadata = parseComfyUIPrompt(rawPrompt, rawWorkflow, imageSize);
+      return {
+        title: panelTitle('ComfyUI', fileName),
+        html: getComfyUIWebviewContent(webview, uri, metadata),
+        comfyUI: { rawPrompt, rawWorkflow },
+      };
+    }
+  }
+
+  // JSON → ComfyUI / エクスポート形式
+  const jsonView = json ? buildJsonView(webview, uri, fileName, json) : undefined;
+  if (jsonView) {
+    return jsonView;
+  }
+
+  // MP4 → ComfyUI metadata (comment タグ) or 映像情報のみ
+  if (VIDEO_EXTENSIONS.has(ext)) {
+    // 書き込み途中・破損ファイルはタブ切り替えのたびにエラー通知せず、プレビューのみ表示する
+    const mp4: Mp4Metadata = await readMp4Metadata(uri.fsPath).catch(() => ({ tags: new Map<string, string>() }));
+    const { rawPrompt, rawWorkflow } = extractComfyUIFromMp4Tags(mp4.tags);
+    if (rawPrompt || rawWorkflow) {
+      const { width, height } = mp4.video ?? {};
+      const videoSize = width && height ? { width, height } : undefined;
+      const metadata = parseComfyUIPrompt(rawPrompt, rawWorkflow, videoSize);
+      return {
+        title: panelTitle('ComfyUI', fileName),
+        html: getComfyUIWebviewContent(webview, uri, metadata, { video: mp4.video }),
+        comfyUI: { rawPrompt, rawWorkflow },
+      };
+    }
+    return { title: panelTitle('Video', fileName), html: getVideoWebviewContent(webview, uri, mp4) };
+  }
+
+  // JPEG → EXIF
+  if (JPEG_EXTENSIONS.has(ext)) {
+    const exif = await readExifData(uri.fsPath);
+    if (exif && Object.keys(exif).length > 0) {
+      return { title: panelTitle('EXIF', fileName), html: getExifWebviewContent(webview, uri, exif) };
+    }
+  }
+
+  // No metadata found
+  return { title: panelTitle('Info', fileName), html: getNoMetadataHtml() };
+}
+
+/**
+ * @param fromTab タブ切り替えによる更新か（判別できない JSON では表示を変えない）
+ */
+async function updatePanel(uri: vscode.Uri, fromTab = false): Promise<void> {
+  if (!currentPanel) { return; }
+  const seq = ++updateSeq;
+  const isLatest = () => seq === updateSeq && currentPanel !== undefined;
 
   try {
-    // PNG → SD metadata or ComfyUI metadata
-    if (ext === '.png') {
-      const chunks = await readPngMetadata(uri.fsPath);
+    // JSON は 1 回だけ読み、判別結果を表示にも使う
+    const json = path.extname(uri.fsPath).toLowerCase() === '.json'
+      ? await readJsonMetadata(uri.fsPath)
+      : undefined;
+    // package.json のような無関係な JSON のタブでは、パネルの表示をそのままにする
+    if (json?.kind === 'none' && fromTab) { return; }
+    if (!isLatest()) { return; }
 
-      // A1111-style SD metadata
-      const raw = chunks.get('parameters');
-      if (raw) {
-        const metadata = parseSDParameters(raw);
-        currentPanel.title = `SD: ${fileName.length > 40 ? fileName.substring(0, 37) + '...' : fileName}`;
-        currentPanel.webview.html = getSDWebviewContent(currentPanel.webview, uri, metadata);
-        return;
-      }
+    const view = await buildPanelView(currentPanel.webview, uri, json);
+    if (!isLatest() || !currentPanel) { return; }
 
-      // ComfyUI metadata
-      const comfyPrompt = chunks.get('prompt') || '';
-      const comfyWorkflow = chunks.get('workflow') || '';
-      if (comfyPrompt || comfyWorkflow) {
-        const imageSize = await readPngSize(uri.fsPath).catch(() => undefined);
-        const metadata = parseComfyUIPrompt(comfyPrompt, comfyWorkflow, imageSize);
-        currentComfyUI = { uri, rawPrompt: comfyPrompt, rawWorkflow: comfyWorkflow };
-        currentPanel.title = `ComfyUI: ${fileName.length > 40 ? fileName.substring(0, 37) + '...' : fileName}`;
-        currentPanel.webview.html = getComfyUIWebviewContent(currentPanel.webview, uri, metadata);
-        return;
-      }
-    }
-
-    // JPEG → EXIF
-    if (JPEG_EXTENSIONS.has(ext)) {
-      const exif = await readExifData(uri.fsPath);
-      if (exif && Object.keys(exif).length > 0) {
-        currentPanel.title = `EXIF: ${fileName.length > 40 ? fileName.substring(0, 37) + '...' : fileName}`;
-        currentPanel.webview.html = getExifWebviewContent(currentPanel.webview, uri, exif);
-        return;
-      }
-    }
-
-    // No metadata found
-    currentPanel.title = `Info: ${fileName.length > 40 ? fileName.substring(0, 37) + '...' : fileName}`;
-    currentPanel.webview.html = getNoMetadataHtml();
+    currentPanel.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [vscode.Uri.file(path.dirname(uri.fsPath))],
+    };
+    currentComfyUI = view.comfyUI ? { uri, ...view.comfyUI } : undefined;
+    currentPanel.title = view.title;
+    currentPanel.webview.html = view.html;
   } catch (err: any) {
-    vscode.window.showErrorMessage(`Failed to read metadata: ${err.message}`);
+    if (isLatest()) {
+      vscode.window.showErrorMessage(`Failed to read metadata: ${err.message}`);
+    }
   }
 }
 
@@ -148,13 +259,13 @@ export function activate(context: vscode.ExtensionContext) {
     }
 
     if (!uri) {
-      vscode.window.showWarningMessage('No supported image file selected.');
+      vscode.window.showWarningMessage('No supported image or video file selected.');
       return;
     }
 
     const ext = path.extname(uri.fsPath).toLowerCase();
     if (!SUPPORTED_EXTENSIONS.has(ext)) {
-      vscode.window.showWarningMessage('Unsupported file type. Supported: PNG, JPG, JPEG.');
+      vscode.window.showWarningMessage('Unsupported file type. Supported: PNG, JPG, JPEG, MP4, JSON.');
       return;
     }
 
@@ -201,22 +312,21 @@ export function activate(context: vscode.ExtensionContext) {
     if (!uri) {
       uri = getImageUriFromTab(vscode.window.tabGroups.activeTabGroup.activeTab);
     }
-    if (!uri || path.extname(uri.fsPath).toLowerCase() !== '.png') {
-      vscode.window.showWarningMessage('Select a PNG image generated by ComfyUI.');
+    if (!uri || !COMFYUI_EXTENSIONS.has(path.extname(uri.fsPath).toLowerCase())) {
+      vscode.window.showWarningMessage('Select a PNG image or MP4 video generated by ComfyUI.');
       return;
     }
 
-    let chunks: Map<string, string>;
+    let raw: ComfyUIRawData;
     try {
-      chunks = await readPngMetadata(uri.fsPath);
+      raw = await readComfyUIRaw(uri);
     } catch (err: any) {
       vscode.window.showErrorMessage(`Failed to read metadata: ${err.message}`);
       return;
     }
-    const rawPrompt = chunks.get('prompt') || '';
-    const rawWorkflow = chunks.get('workflow') || '';
+    const { rawPrompt, rawWorkflow } = raw;
     if (!rawPrompt && !rawWorkflow) {
-      vscode.window.showWarningMessage('No ComfyUI workflow found in this image.');
+      vscode.window.showWarningMessage('No ComfyUI workflow found in this file.');
       return;
     }
 
@@ -240,7 +350,7 @@ export function activate(context: vscode.ExtensionContext) {
     if (!currentPanel) { return; }
     const uri = getImageUriFromTab(vscode.window.tabGroups.activeTabGroup.activeTab);
     if (uri) {
-      await updatePanel(uri);
+      await updatePanel(uri, true);
     }
   });
 
@@ -249,7 +359,7 @@ export function activate(context: vscode.ExtensionContext) {
     if (!currentPanel) { return; }
     const uri = getImageUriFromTab(vscode.window.tabGroups.activeTabGroup.activeTab);
     if (uri) {
-      await updatePanel(uri);
+      await updatePanel(uri, true);
     }
   });
 
